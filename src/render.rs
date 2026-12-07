@@ -5,7 +5,7 @@ use rand::rngs::StdRng;
 
 use crate::camera::Camera;
 use crate::film::Film;
-use crate::sampling::jittered_sample;
+use crate::sampling::{jittered_sample, sample_unit_disk};
 use crate::scene::Scene;
 use crate::shading::shade_pixel;
 
@@ -28,11 +28,13 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis:
     // Total number of samples per pixel
     let samples_per_pixel = samples_per_axis * samples_per_axis;
 
-    // Separate random generators for camera
-    // sampling and light sampling.
+    // Separate random generators for camera,
+    // light, and aperture sampling.
     let mut camera_rng = StdRng::seed_from_u64(42);
 
     let mut light_rng = StdRng::seed_from_u64(123);
+
+    let mut lens_rng = StdRng::seed_from_u64(456);
 
     // Process every pixel in the image
     for y in 0..height {
@@ -63,10 +65,20 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis:
                     let v = 1.0 - (y as f32 + offset.y) / height as f32;
 
                     // --------------------------------
-                    // Generate a primary camera ray
+                    // Circular aperture sampling
                     // --------------------------------
 
-                    let ray = camera.get_ray(u, v);
+                    let lens_sample = if camera.aperture_radius > 0.0 {
+                        sample_unit_disk(&mut lens_rng)
+                    } else {
+                        Vec2::ZERO
+                    };
+
+                    // --------------------------------
+                    // Generate a thin-lens camera ray
+                    // --------------------------------
+
+                    let ray = camera.get_sampled_ray(u, v, lens_sample);
 
                     // --------------------------------
                     // Find the closest intersection
@@ -247,6 +259,60 @@ mod tests {
         ));
 
         let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0);
+
+        let mut film1 = Film::new(16, 16);
+        let mut film2 = Film::new(16, 16);
+
+        render(&camera, &mut film1, &scene, 4);
+        render(&camera, &mut film2, &scene, 4);
+
+        for y in 0..16 {
+            for x in 0..16 {
+                assert_eq!(film1.get_pixel(x, y), film2.get_pixel(x, y),);
+            }
+        }
+    }
+
+    // Test that depth of field produces valid colors
+    #[test]
+    fn test_depth_of_field_render() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.2));
+
+        scene.add_shape(Sphere::new(
+            Mat4::IDENTITY,
+            Material::new(Vec3::ONE, Vec3::ZERO, 1.0),
+        ));
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0)
+            .with_depth_of_field(0.5, 5.0);
+
+        let mut film = Film::new(16, 16);
+
+        render(&camera, &mut film, &scene, 4);
+
+        for y in 0..film.height() {
+            for x in 0..film.width() {
+                let color = film.get_pixel(x, y);
+
+                assert!(color.is_finite());
+                assert!(color.min_element() >= 0.0);
+                assert!(color.max_element() <= 1.0);
+            }
+        }
+    }
+
+    // Test reproducible thin-lens rendering
+    #[test]
+    fn test_reproducible_depth_of_field() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ONE);
+
+        scene.add_shape(Sphere::new(
+            Mat4::IDENTITY,
+            Material::new(Vec3::ONE, Vec3::ZERO, 1.0),
+        ));
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0)
+            .with_depth_of_field(0.5, 8.0);
 
         let mut film1 = Film::new(16, 16);
         let mut film2 = Film::new(16, 16);

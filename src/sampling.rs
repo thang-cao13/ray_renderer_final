@@ -1,3 +1,5 @@
+use std::f32::consts::TAU;
+
 use glam::Vec2;
 use rand::Rng;
 
@@ -35,6 +37,23 @@ pub fn jittered_sample<R: Rng + ?Sized>(
     let y = (sample_y as f32 + jitter_y) / samples_per_axis as f32;
 
     Vec2::new(x, y)
+}
+
+// ----------------------------------------------------
+// Circular aperture sampling
+// ----------------------------------------------------
+
+// Generate a uniformly distributed random point
+// inside a unit disk.
+pub fn sample_unit_disk<R: Rng + ?Sized>(rng: &mut R) -> Vec2 {
+    // Square root produces uniform area sampling
+    let radius = random_float(rng).sqrt();
+
+    // Random angle between 0 and 2 PI
+    let theta = TAU * random_float(rng);
+
+    // Convert polar coordinates to Cartesian coordinates
+    Vec2::new(radius * theta.cos(), radius * theta.sin())
 }
 
 // ----------------------------------------------------
@@ -140,5 +159,47 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(42);
 
         jittered_sample(0, 0, 0, &mut rng);
+    }
+
+    // Test that aperture samples remain inside
+    // the unit disk.
+    #[test]
+    fn test_unit_disk_range() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        for _ in 0..1000 {
+            let sample = sample_unit_disk(&mut rng);
+
+            assert!(sample.length_squared() <= 1.0 + 1e-6);
+        }
+    }
+
+    // Test reproducible aperture sampling
+    #[test]
+    fn test_disk_reproducibility() {
+        let mut rng1 = StdRng::seed_from_u64(42);
+        let mut rng2 = StdRng::seed_from_u64(42);
+
+        assert_eq!(sample_unit_disk(&mut rng1), sample_unit_disk(&mut rng2),);
+    }
+
+    // Uniform disk sampling should have
+    // an average squared radius near 0.5.
+    #[test]
+    fn test_disk_distribution() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let mut sum = 0.0;
+        let count = 10000;
+
+        for _ in 0..count {
+            let sample = sample_unit_disk(&mut rng);
+
+            sum += sample.length_squared();
+        }
+
+        let average = sum / count as f32;
+
+        assert!((average - 0.5).abs() < 0.02);
     }
 }

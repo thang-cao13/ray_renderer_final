@@ -151,6 +151,10 @@ fn render_image(
     println!("Samples per pixel: {}", samples_per_pixel);
     println!("Light samples: {}", light_samples);
 
+    println!("Aperture radius: {:.3}", camera.aperture_radius);
+
+    println!("Focus distance: {:.3}", camera.focus_distance);
+
     // Start measuring rendering time
     let start = Instant::now();
 
@@ -192,11 +196,11 @@ fn main() {
     let area_scene = create_scene(true, 4);
 
     // ------------------------------------------------
-    // Camera
+    // Original pinhole camera
     // ------------------------------------------------
 
-    // Preserve the same camera for all renders
-    // to ensure a fair comparison.
+    // Preserve the same camera position
+    // and field of view for all renders.
     let camera = Camera::new(
         Vec3::new(0.0, 4.0, 12.0),
         Vec3::new(0.0, 0.6, 0.0),
@@ -204,6 +208,43 @@ fn main() {
         40.0,
         aspect,
     );
+
+    // ------------------------------------------------
+    // Calculate focus distances
+    // ------------------------------------------------
+
+    // Focus on the camera-facing side of each sphere
+    // along the camera's forward axis.
+    let radius = 0.75;
+
+    // Red sphere
+    let near_focus = camera.focus_distance_to(Vec3::new(-3.0, radius, 3.0)) - radius;
+
+    // Green sphere
+    let middle_focus = camera.focus_distance_to(Vec3::new(0.0, radius, 0.0)) - radius;
+
+    // Purple sphere
+    let far_focus = camera.focus_distance_to(Vec3::new(3.0, radius, -3.0)) - radius;
+
+    // ------------------------------------------------
+    // Create thin-lens cameras
+    // ------------------------------------------------
+
+    // All three cameras use the same aperture.
+    // Only the focus distance changes.
+    let aperture_radius = 0.85;
+
+    let near_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, near_focus);
+
+    let middle_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, middle_focus);
+
+    let far_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, far_focus);
 
     // ------------------------------------------------
     // Create the output directory
@@ -257,6 +298,49 @@ fn main() {
         height,
         4,
         "renders/03_soft_shadows.png",
+    );
+
+    // ------------------------------------------------
+    // Image 4: Near focus
+    // ------------------------------------------------
+
+    // 64 camera samples per pixel
+    // Focus on the red sphere.
+    render_image(
+        &near_camera,
+        &area_scene,
+        width,
+        height,
+        8,
+        "renders/04_focus_near.png",
+    );
+
+    // ------------------------------------------------
+    // Image 5: Middle focus
+    // ------------------------------------------------
+
+    // Focus on the green sphere.
+    render_image(
+        &middle_camera,
+        &area_scene,
+        width,
+        height,
+        8,
+        "renders/05_focus_middle.png",
+    );
+
+    // ------------------------------------------------
+    // Image 6: Far focus
+    // ------------------------------------------------
+
+    // Focus on the purple sphere.
+    render_image(
+        &far_camera,
+        &area_scene,
+        width,
+        height,
+        8,
+        "renders/06_focus_far.png",
     );
 
     println!();
