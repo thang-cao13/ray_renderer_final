@@ -5,6 +5,7 @@ mod material;
 mod plane;
 mod ray;
 mod render;
+mod sampling;
 mod scene;
 mod shading;
 mod shape;
@@ -107,7 +108,44 @@ fn create_scene() -> Scene {
 }
 
 // ----------------------------------------------------
-// Main: Render the baseline scene
+// Render and measure one image
+// ----------------------------------------------------
+
+fn render_image(
+    camera: &Camera,
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    samples_per_axis: u32,
+    filename: &str,
+) {
+    let mut film = Film::new(width, height);
+
+    let samples_per_pixel = samples_per_axis * samples_per_axis;
+
+    println!();
+    println!("Rendering {}", filename);
+    println!("Resolution: {} x {}", width, height);
+    println!("Samples per pixel: {}", samples_per_pixel);
+
+    // Start measuring rendering time
+    let start = Instant::now();
+
+    render(camera, &mut film, scene, samples_per_axis);
+
+    // Measure rendering time
+    let elapsed = start.elapsed();
+
+    println!("Rendering time: {:.3} seconds", elapsed.as_secs_f64());
+
+    // Save the rendered image
+    film.save(filename);
+
+    println!("Saved {}", filename);
+}
+
+// ----------------------------------------------------
+// Main: Render comparison images
 // ----------------------------------------------------
 
 fn main() {
@@ -118,7 +156,7 @@ fn main() {
     let width = 1280;
     let height = 720;
 
-    let mut film = Film::new(width, height);
+    let aspect = width as f32 / height as f32;
 
     // ------------------------------------------------
     // Create the scene
@@ -130,15 +168,14 @@ fn main() {
     // Camera
     // ------------------------------------------------
 
-    // The baseline uses a perspective pinhole camera.
-    // We will preserve this camera position when
-    // comparing the distributed ray tracing effects.
+    // Preserve the same camera for both renders
+    // to ensure a fair comparison.
     let camera = Camera::new(
         Vec3::new(0.0, 4.0, 12.0),
         Vec3::new(0.0, 0.6, 0.0),
         Vec3::Y,
         40.0,
-        film.aspect(),
+        aspect,
     );
 
     // ------------------------------------------------
@@ -147,30 +184,31 @@ fn main() {
 
     fs::create_dir_all("renders").expect("Failed to create renders directory");
 
-    // ------------------------------------------------
-    // Render the scene
-    // ------------------------------------------------
-
     println!("CS116A Final Project");
     println!("Option D: Distributed Ray Tracing");
-    println!("Rendering baseline scene...");
-    println!("Resolution: {} x {}", width, height);
-
-    // Start measuring rendering time
-    let start = Instant::now();
-
-    render(&camera, &mut film, &scene);
-
-    // Measure rendering time
-    let elapsed = start.elapsed();
-
-    println!("Rendering time: {:.3} seconds", elapsed.as_secs_f64());
 
     // ------------------------------------------------
-    // Save the rendered image
+    // Image 1: Baseline
     // ------------------------------------------------
 
-    film.save("renders/01_baseline.png");
+    // One ray through the center of each pixel
+    render_image(&camera, &scene, width, height, 1, "renders/01_baseline.png");
 
-    println!("Saved renders/01_baseline.png");
+    // ------------------------------------------------
+    // Image 2: Jittered supersampling
+    // ------------------------------------------------
+
+    // Four samples along each axis
+    // Total: 4 x 4 = 16 samples per pixel
+    render_image(
+        &camera,
+        &scene,
+        width,
+        height,
+        4,
+        "renders/02_antialiasing.png",
+    );
+
+    println!();
+    println!("Finished rendering comparison images.");
 }

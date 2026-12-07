@@ -1,12 +1,19 @@
-use glam::Vec3;
+use glam::{Vec2, Vec3};
+
+use rand::SeedableRng;
+use rand::rngs::StdRng;
 
 use crate::camera::Camera;
 use crate::film::Film;
+use crate::sampling::jittered_sample;
 use crate::scene::Scene;
 use crate::shading::shade_pixel;
 
+// ----------------------------------------------------
 // Render the entire scene into the film
-pub fn render(camera: &Camera, film: &mut Film, scene: &Scene) {
+// ----------------------------------------------------
+
+pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis: u32) {
     let width = film.width();
     let height = film.height();
 
@@ -15,45 +22,83 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene) {
         return;
     }
 
+    // At least one sample is required
+    assert!(samples_per_axis > 0);
+
+    // Total number of samples per pixel
+    let samples_per_pixel = samples_per_axis * samples_per_axis;
+
+    // Fixed seed for reproducible rendering
+    let mut rng = StdRng::seed_from_u64(42);
+
     // Process every pixel in the image
     for y in 0..height {
         for x in 0..width {
-            // ----------------------------------------
-            // Calculate normalized pixel coordinates
-            // ----------------------------------------
-
-            // Sample the center of each pixel
-            let u = (x as f32 + 0.5) / width as f32;
-
-            // Flip vertical image coordinates
-            let v = 1.0 - (y as f32 + 0.5) / height as f32;
+            let mut accumulated_color = Vec3::ZERO;
 
             // ----------------------------------------
-            // Generate a primary camera ray
+            // Jittered stratified supersampling
             // ----------------------------------------
 
-            let ray = camera.get_ray(u, v);
+            for sample_y in 0..samples_per_axis {
+                for sample_x in 0..samples_per_axis {
+                    // Use the center of the pixel
+                    // for the original baseline renderer
+                    let offset = if samples_per_axis == 1 {
+                        Vec2::splat(0.5)
+                    } else {
+                        jittered_sample(sample_x, sample_y, samples_per_axis, &mut rng)
+                    };
+
+                    // --------------------------------
+                    // Normalized pixel coordinates
+                    // --------------------------------
+
+                    let u = (x as f32 + offset.x) / width as f32;
+
+                    // Flip vertical image coordinates
+                    let v = 1.0 - (y as f32 + offset.y) / height as f32;
+
+                    // --------------------------------
+                    // Generate a primary camera ray
+                    // --------------------------------
+
+                    let ray = camera.get_ray(u, v);
+
+                    // --------------------------------
+                    // Find the closest intersection
+                    // --------------------------------
+
+                    let color = if let Some(hit) = scene.hit(&ray) {
+                        shade_pixel(&hit, &ray, scene)
+                    } else {
+                        scene.background
+                    };
+
+                    // Accumulate the sample color
+                    accumulated_color += color;
+                }
+            }
 
             // ----------------------------------------
-            // Find the closest intersection
+            // Average all sample colors
             // ----------------------------------------
 
-            let color = if let Some(hit) = scene.hit(&ray) {
-                shade_pixel(&hit, &ray, scene)
-            } else {
-                scene.background
-            };
+            let final_color = accumulated_color / samples_per_pixel as f32;
 
             // ----------------------------------------
-            // Store the pixel color
+            // Store the final pixel color
             // ----------------------------------------
 
-            film.set_pixel(x, y, color.clamp(Vec3::ZERO, Vec3::ONE));
+            film.set_pixel(x, y, final_color.clamp(Vec3::ZERO, Vec3::ONE));
         }
     }
 }
 
+// ----------------------------------------------------
 // Unit tests
+// ----------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,7 +119,7 @@ mod tests {
 
         let mut film = Film::new(4, 4);
 
-        render(&camera, &mut film, &scene);
+        render(&camera, &mut film, &scene, 1);
 
         // Every pixel should equal the background
         for y in 0..4 {
@@ -99,7 +144,7 @@ mod tests {
 
         let mut film = Film::new(5, 5);
 
-        render(&camera, &mut film, &scene);
+        render(&camera, &mut film, &scene, 1);
 
         // Center pixel should hit the sphere
         let center = film.get_pixel(2, 2);
@@ -124,7 +169,7 @@ mod tests {
 
         let mut film = Film::new(8, 8);
 
-        render(&camera, &mut film, &scene);
+        render(&camera, &mut film, &scene, 4);
 
         for y in 0..film.height() {
             for x in 0..film.width() {
@@ -133,6 +178,87 @@ mod tests {
                 assert!(color.is_finite());
                 assert!(color.min_element() >= 0.0);
                 assert!(color.max_element() <= 1.0);
+            }
+        }
+    }
+
+    // Test that supersampling preserves
+    // a constant background color
+    #[test]
+    fn test_supersampled_background() {
+        let background = Vec3::new(0.1, 0.2, 0.3);
+
+        let scene = Scene::new(background, Vec3::ZERO);
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0);
+
+        let mut film = Film::new(4, 4);
+
+        render(&camera, &mut film, &scene, 4);
+
+        for y in 0..4 {
+            for x in 0..4 {
+                let color = film.get_pixel(x, y);
+
+                assert!((color - background).length() < 1e-5);
+            }
+        }
+    }
+
+    // Test that jittered supersampling blends
+    // foreground and background at sphere edges
+    #[test]
+    fn test_antialiasing_edge() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ONE);
+
+        scene.add_shape(Sphere::new(
+            Mat4::IDENTITY,
+            Material::new(Vec3::ONE, Vec3::ZERO, 1.0),
+        ));
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0);
+
+        let mut film = Film::new(16, 16);
+
+        render(&camera, &mut film, &scene, 4);
+
+        let mut found_partial_pixel = false;
+
+        for y in 0..film.height() {
+            for x in 0..film.width() {
+                let color = film.get_pixel(x, y);
+
+                if color.x > 0.0 && color.x < 1.0 {
+                    found_partial_pixel = true;
+                }
+            }
+        }
+
+        assert!(found_partial_pixel);
+    }
+
+    // Test that the fixed random seed produces
+    // reproducible rendered images
+    #[test]
+    fn test_reproducible_render() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.2));
+
+        scene.add_shape(Sphere::new(
+            Mat4::IDENTITY,
+            Material::new(Vec3::ONE, Vec3::ZERO, 1.0),
+        ));
+
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 45.0, 1.0);
+
+        let mut film1 = Film::new(16, 16);
+        let mut film2 = Film::new(16, 16);
+
+        render(&camera, &mut film1, &scene, 4);
+        render(&camera, &mut film2, &scene, 4);
+
+        for y in 0..16 {
+            for x in 0..16 {
+                assert_eq!(film1.get_pixel(x, y), film2.get_pixel(x, y),);
             }
         }
     }
