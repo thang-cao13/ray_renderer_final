@@ -18,7 +18,6 @@ use std::io::Write;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3};
-
 use image::{Rgb, RgbImage};
 
 use camera::Camera;
@@ -39,6 +38,7 @@ enum ReflectionMode {
     Disabled,
     Mirror,
     Glossy,
+    Hero,
 }
 
 // ----------------------------------------------------
@@ -66,6 +66,8 @@ fn create_scene(
         ReflectionMode::Mirror => ground_material.with_reflection(0.35, 0.0),
 
         ReflectionMode::Glossy => ground_material.with_reflection(0.35, 0.08),
+
+        ReflectionMode::Hero => ground_material.with_reflection(0.35, 0.05),
     };
 
     scene.add_shape(Plane::new(Mat4::IDENTITY, ground_material));
@@ -123,7 +125,7 @@ fn create_scene(
 
             ReflectionMode::Mirror => material.with_reflection(reflectivity_values[i], 0.0),
 
-            ReflectionMode::Glossy => {
+            ReflectionMode::Glossy | ReflectionMode::Hero => {
                 material.with_reflection(reflectivity_values[i], roughness_values[i])
             }
         };
@@ -262,7 +264,6 @@ fn create_noise_comparison() {
     ];
 
     // Crop around the red sphere and its shadow
-    // to make the sampling noise easier to see.
     let crop_x = 200;
     let crop_y = 320;
 
@@ -283,7 +284,6 @@ fn create_noise_comparison() {
             .expect("Failed to open noise image")
             .to_rgb8();
 
-        // Ensure the crop is inside the image
         assert!(crop_x + crop_width <= image.width());
 
         assert!(crop_y + crop_height <= image.height());
@@ -322,8 +322,6 @@ fn render_noise_experiment(camera: &Camera, width: u32, height: u32) {
     // High-sample reference image
     // ------------------------------------------------
 
-    // 16 x 16 = 256 area-light samples.
-    // Used as an approximate reference for RMSE.
     let reference_scene = create_scene(true, 16, ReflectionMode::Disabled);
 
     let reference_filename = "renders/noise_reference_256.png";
@@ -363,10 +361,6 @@ fn render_noise_experiment(camera: &Camera, width: u32, height: u32) {
         (8, "renders/13_noise_64.png"),
     ];
 
-    // ------------------------------------------------
-    // Render each sample configuration
-    // ------------------------------------------------
-
     for (samples_per_axis, filename) in configurations {
         let scene = create_scene(true, samples_per_axis, ReflectionMode::Disabled);
 
@@ -395,7 +389,6 @@ fn render_noise_experiment(camera: &Camera, width: u32, height: u32) {
 
         println!("RMSE: {:.6}", rmse);
 
-        // Record the benchmark results
         writeln!(
             csv,
             "{}x{},{},{},{:.6},{:.6},{:.6},\
@@ -405,14 +398,219 @@ fn render_noise_experiment(camera: &Camera, width: u32, height: u32) {
         .expect("Failed to write benchmark results");
     }
 
-    // ------------------------------------------------
     // Generate comparison strip
-    // ------------------------------------------------
-
     create_noise_comparison();
 
     println!();
     println!("Saved benchmarks/noise_benchmark.csv");
+}
+
+// ----------------------------------------------------
+// High-quality depth-of-field comparison
+// ----------------------------------------------------
+
+fn render_high_quality_dof(camera: &Camera, scene: &Scene, width: u32, height: u32) {
+    println!();
+    println!("High-quality depth-of-field comparison");
+
+    let radius = 0.75;
+
+    // Focus on the center depth of each sphere
+    let near_focus = camera.focus_distance_to(Vec3::new(-3.0, radius, 3.0));
+
+    let middle_focus = camera.focus_distance_to(Vec3::new(0.0, radius, 0.0));
+
+    let far_focus = camera.focus_distance_to(Vec3::new(3.0, radius, -3.0));
+
+    // Smaller aperture for more controlled blur
+    let aperture_radius = 0.65;
+
+    // 16 x 16 = 256 camera samples per pixel
+    let samples_per_axis = 16;
+
+    // ------------------------------------------------
+    // Configure comparison cameras
+    // ------------------------------------------------
+
+    let disabled_camera = camera.clone().with_depth_of_field(0.0, middle_focus);
+
+    let near_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, near_focus);
+
+    let middle_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, middle_focus);
+
+    let far_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, far_focus);
+
+    // ------------------------------------------------
+    // Create benchmark CSV
+    // ------------------------------------------------
+
+    let mut csv =
+        File::create("benchmarks/depth_of_field.csv").expect("Failed to create DOF benchmark file");
+
+    writeln!(
+        csv,
+        "image,resolution,camera_samples,\
+         light_samples,aperture_radius,\
+         focus_distance,render_time_seconds,\
+         triangles,threads"
+    )
+    .expect("Failed to write CSV header");
+
+    let configurations = [
+        (&disabled_camera, "renders/16_dof_disabled.png"),
+        (&near_camera, "renders/17_dof_near_hq.png"),
+        (&middle_camera, "renders/18_dof_middle_hq.png"),
+        (&far_camera, "renders/19_dof_far_hq.png"),
+    ];
+
+    let light_samples = scene.lights.len() as u32
+        + scene
+            .area_lights
+            .iter()
+            .map(|light| light.sample_count())
+            .sum::<u32>();
+
+    // Render each depth-of-field configuration
+    for (dof_camera, filename) in configurations {
+        let elapsed = render_image(dof_camera, scene, width, height, samples_per_axis, filename);
+
+        writeln!(
+            csv,
+            "{},{}x{},{},{},{:.3},{:.3},{:.6},{},{}",
+            filename,
+            width,
+            height,
+            samples_per_axis * samples_per_axis,
+            light_samples,
+            dof_camera.aperture_radius,
+            dof_camera.focus_distance,
+            elapsed,
+            0,
+            1,
+        )
+        .expect("Failed to write DOF benchmark");
+    }
+
+    println!();
+    println!("Saved benchmarks/depth_of_field.csv");
+}
+
+// ----------------------------------------------------
+// Final hero image and before-and-after comparison
+// ----------------------------------------------------
+
+fn render_hero() {
+    println!();
+    println!("Final hero image");
+
+    // Full HD resolution
+    let width = 1920;
+    let height = 1080;
+
+    let aspect = width as f32 / height as f32;
+
+    // Original camera position and field of view
+    let camera = Camera::new(
+        Vec3::new(0.0, 4.0, 12.0),
+        Vec3::new(0.0, 0.6, 0.0),
+        Vec3::Y,
+        40.0,
+        aspect,
+    );
+
+    // ------------------------------------------------
+    // Create before-and-after scenes
+    // ------------------------------------------------
+
+    // Original renderer:
+    // Point light and no reflection
+    let before_scene = create_scene(false, 1, ReflectionMode::Disabled);
+
+    // Distributed ray tracing:
+    // Area light and glossy reflection
+    let hero_scene = create_scene(true, 4, ReflectionMode::Hero);
+
+    // ------------------------------------------------
+    // Configure the hero camera
+    // ------------------------------------------------
+
+    // Focus on the green sphere
+    let focus_distance = camera.focus_distance_to(Vec3::new(0.0, 0.75, 0.0));
+
+    let hero_camera = camera.clone().with_depth_of_field(0.65, focus_distance);
+
+    // ------------------------------------------------
+    // Render the before image
+    // ------------------------------------------------
+
+    let before_time = render_image(
+        &camera,
+        &before_scene,
+        width,
+        height,
+        1,
+        "renders/20_hero_before.png",
+    );
+
+    // ------------------------------------------------
+    // Render the final hero image
+    // ------------------------------------------------
+
+    // 256 camera samples per pixel
+    // 16 area-light samples per shading point
+    // Thin-lens camera
+    // Glossy reflection
+    let hero_time = render_image(
+        &hero_camera,
+        &hero_scene,
+        width,
+        height,
+        16,
+        "renders/15_hero.png",
+    );
+
+    // ------------------------------------------------
+    // Save hero rendering measurements
+    // ------------------------------------------------
+
+    let mut csv = File::create("benchmarks/hero_benchmark.csv")
+        .expect("Failed to create hero benchmark file");
+
+    writeln!(
+        csv,
+        "image,resolution,camera_samples,\
+         light_samples,aperture_radius,\
+         reflection,render_time_seconds,\
+         triangles,threads"
+    )
+    .expect("Failed to write CSV header");
+
+    writeln!(
+        csv,
+        "before,1920x1080,1,1,0.0,\
+         disabled,{:.6},0,1",
+        before_time,
+    )
+    .expect("Failed to write baseline result");
+
+    writeln!(
+        csv,
+        "hero,1920x1080,256,16,0.65,\
+         glossy,{:.6},0,1",
+        hero_time,
+    )
+    .expect("Failed to write hero result");
+
+    println!();
+    println!("Saved benchmarks/hero_benchmark.csv");
+
+    println!("Hero rendering completed.");
 }
 
 // ----------------------------------------------------
@@ -454,9 +652,11 @@ fn main() {
     );
 
     // ------------------------------------------------
-    // Calculate focus distances
+    // Original focus distances
     // ------------------------------------------------
 
+    // Preserve the original depth-of-field
+    // settings for the previous comparison images.
     let radius = 0.75;
 
     let near_focus = camera.focus_distance_to(Vec3::new(-3.0, radius, 3.0)) - radius;
@@ -466,7 +666,7 @@ fn main() {
     let far_focus = camera.focus_distance_to(Vec3::new(3.0, radius, -3.0)) - radius;
 
     // ------------------------------------------------
-    // Create thin-lens cameras
+    // Original thin-lens cameras
     // ------------------------------------------------
 
     let aperture_radius = 0.85;
@@ -502,20 +702,23 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| String::from("all"));
 
-    if !matches!(mode.as_str(), "all" | "reflection" | "noise" | "hero") {
+    if !matches!(
+        mode.as_str(),
+        "all" | "basic" | "reflection" | "noise" | "dof" | "hero" | "final"
+    ) {
         eprintln!(
             "Usage: cargo run --release -- \
-             [all|reflection|noise|hero]"
+             [all|basic|reflection|noise|dof|hero|final]"
         );
 
         return;
     }
 
     // ------------------------------------------------
-    // Previous comparison images
+    // Original comparison images
     // ------------------------------------------------
 
-    if mode == "all" {
+    if mode == "all" || mode == "basic" {
         // Image 1: Baseline
         render_image(
             &camera,
@@ -622,28 +825,19 @@ fn main() {
     }
 
     // ------------------------------------------------
-    // Preliminary hero image
+    // High-quality depth-of-field comparison
     // ------------------------------------------------
 
-    if mode == "all" || mode == "hero" {
-        let hero_width = 1920;
-        let hero_height = 1080;
+    if mode == "all" || mode == "dof" || mode == "final" {
+        render_high_quality_dof(&camera, &area_scene, width, height);
+    }
 
-        // Focus near the center of the green sphere
-        let hero_focus = camera.focus_distance_to(Vec3::new(0.0, radius, 0.0));
+    // ------------------------------------------------
+    // Final hero image
+    // ------------------------------------------------
 
-        let hero_camera = camera.clone().with_depth_of_field(0.65, hero_focus);
-
-        // 16 x 16 = 256 camera samples
-        // 16 area-light samples per shading point
-        render_image(
-            &hero_camera,
-            &glossy_scene,
-            hero_width,
-            hero_height,
-            16,
-            "renders/15_hero.png",
-        );
+    if mode == "all" || mode == "hero" || mode == "final" {
+        render_hero();
     }
 
     println!();

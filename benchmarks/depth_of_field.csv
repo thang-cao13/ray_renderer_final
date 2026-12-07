@@ -1,0 +1,5 @@
+image,resolution,camera_samples,light_samples,aperture_radius,focus_distance,render_time_seconds,triangles,threads
+renders/16_dof_disabled.png,1280x720,256,16,0.000,12.431,208.951400,0,1
+renders/17_dof_near_hq.png,1280x720,256,16,0.650,9.545,216.262477,0,1
+renders/18_dof_middle_hq.png,1280x720,256,16,0.650,12.431,214.334130,0,1
+renders/19_dof_far_hq.png,1280x720,256,16,0.650,15.318,215.126085,0,1
