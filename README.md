@@ -1289,7 +1289,7 @@ extensions are credited in Section 13.
 
 Poster:
 
-[Add final poster PDF link]
+[View Final Project Poster (PDF)](poster/FinalProjectPoster.pdf)
 
 Demonstration video:
 
