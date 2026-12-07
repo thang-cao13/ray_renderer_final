@@ -19,7 +19,7 @@ use glam::{Mat4, Vec3};
 
 use camera::Camera;
 use film::Film;
-use light::PointLight;
+use light::{AreaLight, PointLight};
 use material::Material;
 use plane::Plane;
 use render::render;
@@ -30,7 +30,7 @@ use sphere::Sphere;
 // Create the five-sphere scene
 // ----------------------------------------------------
 
-fn create_scene() -> Scene {
+fn create_scene(use_area_light: bool, light_samples_per_axis: u32) -> Scene {
     // Background color and ambient lighting
     let mut scene = Scene::new(Vec3::new(0.08, 0.10, 0.15), Vec3::splat(0.15));
 
@@ -93,16 +93,30 @@ fn create_scene() -> Scene {
     }
 
     // ------------------------------------------------
-    // Point light
+    // Lighting
     // ------------------------------------------------
 
-    // The baseline uses a point light to produce
-    // hard shadows. Later, we will replace this
-    // with a rectangular area light.
-    scene.add_light(PointLight::new(
-        Vec3::new(-4.0, 7.0, 5.0),
-        Vec3::new(1.0, 0.98, 0.95),
-    ));
+    // Preserve the original light position
+    // and intensity for fair comparisons.
+    let light_position = Vec3::new(-4.0, 7.0, 5.0);
+
+    let light_intensity = Vec3::new(1.0, 0.98, 0.95);
+
+    if use_area_light {
+        // Rectangular area light
+        // Width = 4 units
+        // Depth = 3 units
+        scene.add_area_light(AreaLight::new(
+            light_position,
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 3.0),
+            light_intensity,
+            light_samples_per_axis,
+        ));
+    } else {
+        // Original point light
+        scene.add_light(PointLight::new(light_position, light_intensity));
+    }
 
     scene
 }
@@ -123,10 +137,19 @@ fn render_image(
 
     let samples_per_pixel = samples_per_axis * samples_per_axis;
 
+    // Count light samples per shading point
+    let light_samples = scene.lights.len() as u32
+        + scene
+            .area_lights
+            .iter()
+            .map(|light| light.sample_count())
+            .sum::<u32>();
+
     println!();
     println!("Rendering {}", filename);
     println!("Resolution: {} x {}", width, height);
     println!("Samples per pixel: {}", samples_per_pixel);
+    println!("Light samples: {}", light_samples);
 
     // Start measuring rendering time
     let start = Instant::now();
@@ -159,16 +182,20 @@ fn main() {
     let aspect = width as f32 / height as f32;
 
     // ------------------------------------------------
-    // Create the scene
+    // Create the scenes
     // ------------------------------------------------
 
-    let scene = create_scene();
+    // Original point-light scene
+    let point_scene = create_scene(false, 1);
+
+    // Area-light scene with 4 x 4 light samples
+    let area_scene = create_scene(true, 4);
 
     // ------------------------------------------------
     // Camera
     // ------------------------------------------------
 
-    // Preserve the same camera for both renders
+    // Preserve the same camera for all renders
     // to ensure a fair comparison.
     let camera = Camera::new(
         Vec3::new(0.0, 4.0, 12.0),
@@ -192,21 +219,44 @@ fn main() {
     // ------------------------------------------------
 
     // One ray through the center of each pixel
-    render_image(&camera, &scene, width, height, 1, "renders/01_baseline.png");
+    // with a point light.
+    render_image(
+        &camera,
+        &point_scene,
+        width,
+        height,
+        1,
+        "renders/01_baseline.png",
+    );
 
     // ------------------------------------------------
     // Image 2: Jittered supersampling
     // ------------------------------------------------
 
-    // Four samples along each axis
-    // Total: 4 x 4 = 16 samples per pixel
+    // 16 camera samples per pixel
+    // with a point light.
     render_image(
         &camera,
-        &scene,
+        &point_scene,
         width,
         height,
         4,
         "renders/02_antialiasing.png",
+    );
+
+    // ------------------------------------------------
+    // Image 3: Soft shadows
+    // ------------------------------------------------
+
+    // 16 camera samples per pixel
+    // and 16 area-light samples per shading point.
+    render_image(
+        &camera,
+        &area_scene,
+        width,
+        height,
+        4,
+        "renders/03_soft_shadows.png",
     );
 
     println!();

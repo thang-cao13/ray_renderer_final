@@ -28,8 +28,11 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis:
     // Total number of samples per pixel
     let samples_per_pixel = samples_per_axis * samples_per_axis;
 
-    // Fixed seed for reproducible rendering
-    let mut rng = StdRng::seed_from_u64(42);
+    // Separate random generators for camera
+    // sampling and light sampling.
+    let mut camera_rng = StdRng::seed_from_u64(42);
+
+    let mut light_rng = StdRng::seed_from_u64(123);
 
     // Process every pixel in the image
     for y in 0..height {
@@ -47,7 +50,7 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis:
                     let offset = if samples_per_axis == 1 {
                         Vec2::splat(0.5)
                     } else {
-                        jittered_sample(sample_x, sample_y, samples_per_axis, &mut rng)
+                        jittered_sample(sample_x, sample_y, samples_per_axis, &mut camera_rng)
                     };
 
                     // --------------------------------
@@ -70,7 +73,7 @@ pub fn render(camera: &Camera, film: &mut Film, scene: &Scene, samples_per_axis:
                     // --------------------------------
 
                     let color = if let Some(hit) = scene.hit(&ray) {
-                        shade_pixel(&hit, &ray, scene)
+                        shade_pixel(&hit, &ray, scene, &mut light_rng)
                     } else {
                         scene.background
                     };
@@ -121,7 +124,6 @@ mod tests {
 
         render(&camera, &mut film, &scene, 1);
 
-        // Every pixel should equal the background
         for y in 0..4 {
             for x in 0..4 {
                 assert_eq!(film.get_pixel(x, y), background);
@@ -134,7 +136,6 @@ mod tests {
     fn test_render_sphere() {
         let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.2));
 
-        // White sphere at the origin
         scene.add_shape(Sphere::new(
             Mat4::IDENTITY,
             Material::new(Vec3::ONE, Vec3::ZERO, 1.0),
@@ -146,12 +147,10 @@ mod tests {
 
         render(&camera, &mut film, &scene, 1);
 
-        // Center pixel should hit the sphere
         let center = film.get_pixel(2, 2);
 
         assert!((center - Vec3::splat(0.2)).length() < 1e-5);
 
-        // Corner pixel should see black background
         assert_eq!(film.get_pixel(0, 0), Vec3::ZERO);
     }
 
@@ -237,8 +236,7 @@ mod tests {
         assert!(found_partial_pixel);
     }
 
-    // Test that the fixed random seed produces
-    // reproducible rendered images
+    // Test reproducible rendering
     #[test]
     fn test_reproducible_render() {
         let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.2));

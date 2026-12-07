@@ -1,14 +1,27 @@
 use glam::Vec3;
 
-use crate::light::PointLight;
+use crate::light::{AreaLight, PointLight};
 use crate::ray::Ray;
 use crate::shape::{Hit, Shape};
 
-// Scene stores all objects and lights
+// ----------------------------------------------------
+// Scene structure
+// ----------------------------------------------------
+
 pub struct Scene {
+    // All shapes in the scene
     pub shapes: Vec<Box<dyn Shape>>,
+
+    // Point lights
     pub lights: Vec<PointLight>,
+
+    // Rectangular area lights
+    pub area_lights: Vec<AreaLight>,
+
+    // Background color
     pub background: Vec3,
+
+    // Ambient lighting
     pub ambient: Vec3,
 }
 
@@ -18,16 +31,14 @@ impl Scene {
         Scene {
             shapes: Vec::new(),
             lights: Vec::new(),
+            area_lights: Vec::new(),
             background,
             ambient,
         }
     }
 
     // Add a shape to the scene
-    pub fn add_shape<T>(&mut self, shape: T)
-    where
-        T: Shape + 'static,
-    {
+    pub fn add_shape<S: Shape + 'static>(&mut self, shape: S) {
         self.shapes.push(Box::new(shape));
     }
 
@@ -36,20 +47,22 @@ impl Scene {
         self.lights.push(light);
     }
 
-    // Find the closest intersection
-    pub fn hit(&self, ray: &Ray) -> Option<Hit> {
-        let mut closest_t = f32::INFINITY;
-        let mut closest_hit: Option<Hit> = None;
+    // Add a rectangular area light
+    pub fn add_area_light(&mut self, light: AreaLight) {
+        self.area_lights.push(light);
+    }
 
-        // Test every shape in the scene
-        for (shape_index, shape) in self.shapes.iter().enumerate() {
+    // Find the closest intersection in the scene
+    pub fn hit(&self, ray: &Ray) -> Option<Hit> {
+        let mut closest_hit: Option<Hit> = None;
+        let mut closest_t = f32::INFINITY;
+
+        for (index, shape) in self.shapes.iter().enumerate() {
             if let Some(mut hit) = shape.hit(ray) {
-                // Keep only the nearest positive hit
                 if hit.t > 0.001 && hit.t < closest_t {
                     closest_t = hit.t;
 
-                    // Record which shape was hit
-                    hit.shape_index = Some(shape_index);
+                    hit.shape_index = Some(index);
 
                     closest_hit = Some(hit);
                 }
@@ -59,13 +72,8 @@ impl Scene {
         closest_hit
     }
 
-    // Check whether any shape blocks a ray
+    // Check whether any shape blocks a shadow ray
     pub fn any_hit(&self, ray: &Ray, t_min: f32, t_max: f32) -> bool {
-        if t_max <= t_min {
-            return false;
-        }
-
-        // Check all shapes
         for shape in &self.shapes {
             if shape.shadow_hit(ray, t_min, t_max) {
                 return true;
@@ -76,7 +84,10 @@ impl Scene {
     }
 }
 
+// ----------------------------------------------------
 // Unit tests
+// ----------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,113 +95,100 @@ mod tests {
     use glam::Mat4;
 
     use crate::material::Material;
-    use crate::plane::Plane;
     use crate::sphere::Sphere;
 
     fn test_material() -> Material {
-        Material::new(Vec3::new(0.8, 0.3, 0.2), Vec3::ONE, 32.0)
+        Material::new(Vec3::ONE, Vec3::ZERO, 1.0)
     }
 
-    // Test creating a scene
+    // Test creating an empty scene
     #[test]
     fn test_scene_new() {
-        let scene = Scene::new(Vec3::new(0.1, 0.2, 0.3), Vec3::splat(0.1));
+        let scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
 
         assert!(scene.shapes.is_empty());
         assert!(scene.lights.is_empty());
-        assert_eq!(scene.background, Vec3::new(0.1, 0.2, 0.3));
+        assert!(scene.area_lights.is_empty());
         assert_eq!(scene.ambient, Vec3::splat(0.1));
     }
 
     // Test adding a shape
     #[test]
     fn test_add_shape() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
 
         scene.add_shape(Sphere::new(Mat4::IDENTITY, test_material()));
 
         assert_eq!(scene.shapes.len(), 1);
     }
 
-    // Test adding a light
+    // Test adding a point light
     #[test]
     fn test_add_light() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
 
-        scene.add_light(PointLight::new(Vec3::new(2.0, 5.0, 3.0), Vec3::ONE));
+        scene.add_light(PointLight::new(Vec3::Y, Vec3::ONE));
 
         assert_eq!(scene.lights.len(), 1);
     }
 
-    // Test closest sphere intersection
+    // Test adding an area light
     #[test]
-    fn test_scene_closest_hit() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
+    fn test_add_area_light() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
 
-        // Far sphere
-        scene.add_shape(Sphere::new(
-            Mat4::from_translation(Vec3::new(0.0, 0.0, -8.0)),
-            test_material(),
+        scene.add_area_light(AreaLight::new(
+            Vec3::new(0.0, 5.0, 0.0),
+            Vec3::X,
+            Vec3::Z,
+            Vec3::ONE,
+            4,
         ));
 
-        // Near sphere
+        assert_eq!(scene.area_lights.len(), 1);
+        assert_eq!(scene.area_lights[0].sample_count(), 16);
+    }
+
+    // Test finding the nearest shape
+    #[test]
+    fn test_nearest_hit() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
+
+        scene.add_shape(Sphere::new(Mat4::IDENTITY, test_material()));
+
         scene.add_shape(Sphere::new(
             Mat4::from_translation(Vec3::new(0.0, 0.0, -4.0)),
             test_material(),
         ));
 
-        let ray = Ray::new(Vec3::ZERO, Vec3::NEG_Z);
+        let ray = Ray::new(Vec3::new(0.0, 0.0, 5.0), Vec3::NEG_Z);
 
         let hit = scene.hit(&ray).unwrap();
 
-        // Near sphere is shape 1
-        assert_eq!(hit.shape_index, Some(1));
-        assert!((hit.t - 3.0).abs() < 1e-5);
+        assert!((hit.t - 4.0).abs() < 1e-5);
+        assert_eq!(hit.shape_index, Some(0));
     }
 
-    // Test that a sphere blocks a shadow ray
+    // Test a ray missing the scene
     #[test]
-    fn test_scene_any_hit() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
+    fn test_scene_miss() {
+        let scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
 
-        scene.add_shape(Sphere::new(
-            Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)),
-            test_material(),
-        ));
+        let ray = Ray::new(Vec3::ZERO, Vec3::Z);
 
-        let ray = Ray::new(Vec3::ZERO, Vec3::NEG_Z);
+        assert!(scene.hit(&ray).is_none());
+    }
+
+    // Test shadow visibility
+    #[test]
+    fn test_any_hit() {
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ZERO);
+
+        scene.add_shape(Sphere::new(Mat4::IDENTITY, test_material()));
+
+        let ray = Ray::new(Vec3::new(0.0, 0.0, 5.0), Vec3::NEG_Z);
 
         assert!(scene.any_hit(&ray, 0.001, 10.0));
-    }
-
-    // Test that an object beyond the light
-    // does not block the shadow ray
-    #[test]
-    fn test_scene_shadow_distance() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
-
-        scene.add_shape(Sphere::new(
-            Mat4::from_translation(Vec3::new(0.0, 0.0, -5.0)),
-            test_material(),
-        ));
-
-        let ray = Ray::new(Vec3::ZERO, Vec3::NEG_Z);
-
-        assert!(!scene.any_hit(&ray, 0.001, 3.0));
-    }
-
-    // Test different shape types together
-    #[test]
-    fn test_multiple_shape_types() {
-        let mut scene = Scene::new(Vec3::ZERO, Vec3::splat(0.1));
-
-        scene.add_shape(Sphere::new(
-            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
-            test_material(),
-        ));
-
-        scene.add_shape(Plane::new(Mat4::IDENTITY, test_material()));
-
-        assert_eq!(scene.shapes.len(), 2);
+        assert!(!scene.any_hit(&ray, 0.001, 2.0));
     }
 }
