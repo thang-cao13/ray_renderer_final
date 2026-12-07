@@ -4,6 +4,7 @@ mod light;
 mod material;
 mod plane;
 mod ray;
+mod rectangle;
 mod render;
 mod sampling;
 mod scene;
@@ -25,6 +26,7 @@ use film::Film;
 use light::{AreaLight, PointLight};
 use material::Material;
 use plane::Plane;
+use rectangle::Rectangle;
 use render::render;
 use scene::Scene;
 use sphere::Sphere;
@@ -159,6 +161,149 @@ fn create_scene(
     } else {
         // Original point light
         scene.add_light(PointLight::new(light_position, light_intensity));
+    }
+
+    scene
+}
+
+// ----------------------------------------------------
+// Create the studio scene with a visible ceiling light
+// ----------------------------------------------------
+
+fn create_studio_scene(distributed: bool, light_samples_per_axis: u32) -> Scene {
+    // Neutral warm-gray studio background
+    let mut scene = Scene::new(Vec3::new(0.30, 0.28, 0.26), Vec3::splat(0.28));
+
+    // ------------------------------------------------
+    // Ground plane
+    // ------------------------------------------------
+
+    let mut ground_material = Material::new(Vec3::new(0.72, 0.69, 0.65), Vec3::splat(0.03), 16.0);
+
+    if distributed {
+        ground_material = ground_material.with_reflection(0.08, 0.12);
+    }
+
+    scene.add_shape(Plane::new(Mat4::IDENTITY, ground_material));
+
+    // ------------------------------------------------
+    // Studio backdrop
+    // ------------------------------------------------
+
+    // A vertical plane behind the spheres
+    // replaces the empty background.
+    let backdrop_material = Material::new(Vec3::new(0.32, 0.30, 0.28), Vec3::ZERO, 1.0);
+
+    // Rotate the horizontal plane into a vertical wall
+    // and position it behind the last sphere.
+    let backdrop_transform = Mat4::from_translation(Vec3::new(0.0, 0.0, -12.0))
+        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+
+    scene.add_shape(Plane::new(backdrop_transform, backdrop_material));
+
+    // ------------------------------------------------
+    // Sphere properties
+    // ------------------------------------------------
+
+    let radius = 0.75;
+
+    // Position spheres at different distances
+    let positions = [
+        Vec3::new(-3.0, radius, 3.0),
+        Vec3::new(-1.5, radius, 1.5),
+        Vec3::new(0.0, radius, 0.0),
+        Vec3::new(1.5, radius, -1.5),
+        Vec3::new(3.0, radius, -3.0),
+    ];
+
+    // Colors inspired by the reference image
+    let colors = [
+        Vec3::new(0.90, 0.035, 0.035),
+        Vec3::new(1.00, 0.55, 0.035),
+        Vec3::new(0.42, 0.82, 0.045),
+        Vec3::new(0.065, 0.25, 0.90),
+        Vec3::new(0.55, 0.065, 0.75),
+    ];
+
+    // Specular strengths
+    let specular_strengths = [0.20, 0.25, 0.30, 0.35, 0.40];
+
+    // Blinn-Phong exponents
+    let shininess_values = [64.0, 96.0, 128.0, 160.0, 200.0];
+
+    // Reflection strengths
+    let reflectivity_values = [0.20, 0.22, 0.25, 0.28, 0.30];
+
+    // Glossy reflection roughness
+    let roughness_values = [0.025, 0.035, 0.045, 0.055, 0.065];
+
+    // ------------------------------------------------
+    // Create the five spheres
+    // ------------------------------------------------
+
+    for i in 0..5 {
+        let roughness = if distributed {
+            roughness_values[i]
+        } else {
+            0.0
+        };
+
+        let material = Material::new(
+            colors[i],
+            Vec3::splat(specular_strengths[i]),
+            shininess_values[i],
+        )
+        .with_reflection(reflectivity_values[i], roughness);
+
+        let transform =
+            Mat4::from_translation(positions[i]) * Mat4::from_scale(Vec3::splat(radius));
+
+        scene.add_shape(Sphere::new(transform, material));
+    }
+
+    // ------------------------------------------------
+    // Rectangular ceiling light properties
+    // ------------------------------------------------
+
+    let light_center = Vec3::new(-0.5, 3.6, 2.8);
+
+    let light_width = 5.0;
+    let light_depth = 1.5;
+
+    // Slightly warm white illumination
+    let light_intensity = Vec3::new(1.0, 0.97, 0.93);
+
+    // ------------------------------------------------
+    // Visible emissive ceiling rectangle
+    // ------------------------------------------------
+
+    let ceiling_material =
+        Material::new(Vec3::ZERO, Vec3::ZERO, 1.0).with_emission(Vec3::new(5.0, 4.8, 4.5));
+
+    // Scale the canonical rectangle and translate it
+    // to the ceiling light position.
+    let ceiling_transform = Mat4::from_translation(light_center)
+        * Mat4::from_scale(Vec3::new(light_width, 1.0, light_depth));
+
+    scene.add_shape(Rectangle::new(ceiling_transform, ceiling_material));
+
+    // ------------------------------------------------
+    // Configure illumination
+    // ------------------------------------------------
+
+    if distributed {
+        // Sample positions across the same rectangle
+        // used for the visible ceiling light.
+        scene.add_area_light(AreaLight::new(
+            light_center,
+            Vec3::new(light_width, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, light_depth),
+            light_intensity,
+            light_samples_per_axis,
+        ));
+    } else {
+        // Point light for the hard-shadow comparison
+        scene.add_light(PointLight::new(light_center, light_intensity));
     }
 
     scene
@@ -614,6 +759,145 @@ fn render_hero() {
 }
 
 // ----------------------------------------------------
+// Render the studio before-and-after comparison
+// ----------------------------------------------------
+
+fn render_studio(preview: bool) {
+    println!();
+    println!("Studio scene with visible ceiling light");
+
+    // ------------------------------------------------
+    // Image resolution and sample count
+    // ------------------------------------------------
+
+    let (width, height, samples_per_axis) = if preview {
+        (960, 540, 8)
+    } else {
+        (2560, 1440, 16)
+    };
+
+    let aspect = width as f32 / height as f32;
+
+    // ------------------------------------------------
+    // Create the studio scenes
+    // ------------------------------------------------
+
+    let before_scene = create_studio_scene(false, 1);
+
+    let studio_scene = create_studio_scene(true, 4);
+
+    // ------------------------------------------------
+    // Lower camera angle
+    // ------------------------------------------------
+
+    let camera = Camera::new(
+        Vec3::new(0.0, 1.5, 9.5),
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::Y,
+        45.0,
+        aspect,
+    );
+
+    // ------------------------------------------------
+    // Focus on the red sphere
+    // ------------------------------------------------
+
+    let focus_distance = camera.focus_distance_to(Vec3::new(-3.0, 0.75, 3.0));
+
+    let aperture_radius = 0.25;
+
+    let studio_camera = camera
+        .clone()
+        .with_depth_of_field(aperture_radius, focus_distance);
+
+    // ------------------------------------------------
+    // Select output filenames
+    // ------------------------------------------------
+
+    let before_filename = if preview {
+        "renders/studio_before_preview.png"
+    } else {
+        "renders/21_studio_before.png"
+    };
+
+    let hero_filename = if preview {
+        "renders/studio_hero_preview.png"
+    } else {
+        "renders/22_studio_hero.png"
+    };
+
+    // ------------------------------------------------
+    // Render before image
+    // ------------------------------------------------
+
+    // Point light
+    // Pinhole camera
+    // Sharp mirror reflections
+    // One camera sample per pixel
+    let before_time = render_image(&camera, &before_scene, width, height, 1, before_filename);
+
+    // ------------------------------------------------
+    // Render studio hero image
+    // ------------------------------------------------
+
+    // Jittered supersampling
+    // Rectangular area light
+    // Thin-lens camera
+    // Glossy reflection
+    let hero_time = render_image(
+        &studio_camera,
+        &studio_scene,
+        width,
+        height,
+        samples_per_axis,
+        hero_filename,
+    );
+
+    // ------------------------------------------------
+    // Save final studio benchmark
+    // ------------------------------------------------
+
+    if !preview {
+        let mut csv = File::create("benchmarks/studio_benchmark.csv")
+            .expect("Failed to create studio benchmark");
+
+        writeln!(
+            csv,
+            "image,resolution,camera_samples,\
+             light_samples,aperture_radius,\
+             reflection,render_time_seconds,\
+             triangles,threads"
+        )
+        .expect("Failed to write CSV header");
+
+        writeln!(
+            csv,
+            "studio_before,{}x{},1,1,0.0,\
+             mirror,{:.6},0,1",
+            width, height, before_time,
+        )
+        .expect("Failed to write baseline");
+
+        writeln!(
+            csv,
+            "studio_hero,{}x{},{},16,{:.2},\
+             glossy,{:.6},0,1",
+            width,
+            height,
+            samples_per_axis * samples_per_axis,
+            aperture_radius,
+            hero_time,
+        )
+        .expect("Failed to write hero result");
+
+        println!("Saved benchmarks/studio_benchmark.csv");
+    }
+
+    println!();
+    println!("Studio rendering completed.");
+}
+
+// ----------------------------------------------------
 // Main: Render comparison images
 // ----------------------------------------------------
 
@@ -704,13 +988,40 @@ fn main() {
 
     if !matches!(
         mode.as_str(),
-        "all" | "basic" | "reflection" | "noise" | "dof" | "hero" | "final"
+        "all"
+            | "basic"
+            | "reflection"
+            | "noise"
+            | "dof"
+            | "hero"
+            | "final"
+            | "studio"
+            | "studio-preview"
     ) {
         eprintln!(
             "Usage: cargo run --release -- \
-             [all|basic|reflection|noise|dof|hero|final]"
+             [all|basic|reflection|noise|dof|hero|\
+             final|studio|studio-preview]"
         );
 
+        return;
+    }
+
+    // ------------------------------------------------
+    // Studio preview
+    // ------------------------------------------------
+
+    if mode == "studio-preview" {
+        render_studio(true);
+        return;
+    }
+
+    // ------------------------------------------------
+    // Final studio rendering
+    // ------------------------------------------------
+
+    if mode == "studio" {
+        render_studio(false);
         return;
     }
 
@@ -838,6 +1149,14 @@ fn main() {
 
     if mode == "all" || mode == "hero" || mode == "final" {
         render_hero();
+    }
+
+    // ------------------------------------------------
+    // Include the studio images when rendering all
+    // ------------------------------------------------
+
+    if mode == "all" {
+        render_studio(false);
     }
 
     println!();

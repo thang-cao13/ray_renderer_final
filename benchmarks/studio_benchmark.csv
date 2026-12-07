@@ -1,0 +1,3 @@
+image,resolution,camera_samples,light_samples,aperture_radius,reflection,render_time_seconds,triangles,threads
+studio_before,2560x1440,1,1,0.0,mirror,0.611679,0,1
+studio_hero,2560x1440,256,16,0.25,glossy,1851.988032,0,1
