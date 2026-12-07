@@ -1,0 +1,13 @@
+Benchmark Environment
+---------------------
+Computer: MacBook Pro
+Processor: Apple M5 Pro
+CPU cores: 18
+Memory: 48 GB
+Rust compiler: rustc 1.97.1
+Build configuration: Release (optimized)
+Rendering threads: 1
+Resolution: 1280 x 720
+Geometry: 5 spheres and 1 plane
+Triangle count: 0
+Benchmark repetitions: 3
