@@ -13,9 +13,13 @@ mod sphere;
 mod texture;
 
 use std::fs;
+use std::fs::File;
+use std::io::Write;
 use std::time::Instant;
 
 use glam::{Mat4, Vec3};
+
+use image::{Rgb, RgbImage};
 
 use camera::Camera;
 use film::Film;
@@ -169,7 +173,7 @@ fn render_image(
     height: u32,
     samples_per_axis: u32,
     filename: &str,
-) {
+) -> f64 {
     let mut film = Film::new(width, height);
 
     let samples_per_pixel = samples_per_axis * samples_per_axis;
@@ -196,13 +200,219 @@ fn render_image(
 
     render(camera, &mut film, scene, samples_per_axis);
 
-    let elapsed = start.elapsed();
+    // Measure rendering time before saving
+    let elapsed = start.elapsed().as_secs_f64();
 
-    println!("Rendering time: {:.3} seconds", elapsed.as_secs_f64());
+    println!("Rendering time: {:.3} seconds", elapsed);
 
     film.save(filename);
 
     println!("Saved {}", filename);
+
+    elapsed
+}
+
+// ----------------------------------------------------
+// Calculate image error against a reference
+// ----------------------------------------------------
+
+fn calculate_rmse(filename: &str, reference_filename: &str) -> f64 {
+    let image = image::open(filename)
+        .expect("Failed to open comparison image")
+        .to_rgb8();
+
+    let reference = image::open(reference_filename)
+        .expect("Failed to open reference image")
+        .to_rgb8();
+
+    assert_eq!(image.dimensions(), reference.dimensions());
+
+    let mut squared_error = 0.0f64;
+    let mut count = 0u64;
+
+    // Compare every RGB channel
+    for (pixel, reference_pixel) in image.pixels().zip(reference.pixels()) {
+        for channel in 0..3 {
+            let value = pixel[channel] as f64 / 255.0;
+
+            let reference_value = reference_pixel[channel] as f64 / 255.0;
+
+            let difference = value - reference_value;
+
+            squared_error += difference * difference;
+
+            count += 1;
+        }
+    }
+
+    // Root mean squared error
+    (squared_error / count as f64).sqrt()
+}
+
+// ----------------------------------------------------
+// Create a noise comparison strip
+// ----------------------------------------------------
+
+fn create_noise_comparison() {
+    let filenames = [
+        "renders/10_noise_1.png",
+        "renders/11_noise_4.png",
+        "renders/12_noise_16.png",
+        "renders/13_noise_64.png",
+    ];
+
+    // Crop around the red sphere and its shadow
+    // to make the sampling noise easier to see.
+    let crop_x = 200;
+    let crop_y = 320;
+
+    let crop_width = 280;
+    let crop_height = 250;
+
+    let gap = 12;
+
+    let strip_width = crop_width * 4 + gap * 3;
+
+    let strip_height = crop_height;
+
+    // Dark separators between comparison panels
+    let mut strip = RgbImage::from_pixel(strip_width, strip_height, Rgb([25, 25, 25]));
+
+    for (index, filename) in filenames.iter().enumerate() {
+        let image = image::open(filename)
+            .expect("Failed to open noise image")
+            .to_rgb8();
+
+        // Ensure the crop is inside the image
+        assert!(crop_x + crop_width <= image.width());
+
+        assert!(crop_y + crop_height <= image.height());
+
+        let offset_x = index as u32 * (crop_width + gap);
+
+        // Copy the same region from every image
+        for y in 0..crop_height {
+            for x in 0..crop_width {
+                let pixel = image.get_pixel(crop_x + x, crop_y + y);
+
+                strip.put_pixel(offset_x + x, y, *pixel);
+            }
+        }
+    }
+
+    strip
+        .save("renders/14_noise_comparison.png")
+        .expect("Failed to save noise comparison");
+
+    println!();
+    println!("Saved renders/14_noise_comparison.png");
+
+    println!("Panel order: 1, 4, 16, 64 light samples");
+}
+
+// ----------------------------------------------------
+// Noise-versus-samples experiment
+// ----------------------------------------------------
+
+fn render_noise_experiment(camera: &Camera, width: u32, height: u32) {
+    println!();
+    println!("Noise-versus-samples experiment");
+
+    // ------------------------------------------------
+    // High-sample reference image
+    // ------------------------------------------------
+
+    // 16 x 16 = 256 area-light samples.
+    // Used as an approximate reference for RMSE.
+    let reference_scene = create_scene(true, 16, ReflectionMode::Disabled);
+
+    let reference_filename = "renders/noise_reference_256.png";
+
+    render_image(
+        camera,
+        &reference_scene,
+        width,
+        height,
+        1,
+        reference_filename,
+    );
+
+    // ------------------------------------------------
+    // Create benchmark CSV
+    // ------------------------------------------------
+
+    let mut csv =
+        File::create("benchmarks/noise_benchmark.csv").expect("Failed to create benchmark file");
+
+    writeln!(
+        csv,
+        "resolution,camera_samples,light_samples,\
+         run_1_seconds,run_2_seconds,run_3_seconds,\
+         average_seconds,rmse,triangles,threads"
+    )
+    .expect("Failed to write CSV header");
+
+    // ------------------------------------------------
+    // Experiment configurations
+    // ------------------------------------------------
+
+    let configurations = [
+        (1, "renders/10_noise_1.png"),
+        (2, "renders/11_noise_4.png"),
+        (4, "renders/12_noise_16.png"),
+        (8, "renders/13_noise_64.png"),
+    ];
+
+    // ------------------------------------------------
+    // Render each sample configuration
+    // ------------------------------------------------
+
+    for (samples_per_axis, filename) in configurations {
+        let scene = create_scene(true, samples_per_axis, ReflectionMode::Disabled);
+
+        let light_samples = samples_per_axis * samples_per_axis;
+
+        let mut times = [0.0f64; 3];
+
+        // Repeat each experiment three times
+        for run in 0..3 {
+            println!();
+            println!("Benchmark run {} of 3", run + 1);
+
+            times[run] = render_image(camera, &scene, width, height, 1, filename);
+        }
+
+        // Calculate average rendering time
+        let average = times.iter().sum::<f64>() / times.len() as f64;
+
+        // Calculate error against reference
+        let rmse = calculate_rmse(filename, reference_filename);
+
+        println!();
+        println!("Light samples: {}", light_samples);
+
+        println!("Average rendering time: {:.6} seconds", average);
+
+        println!("RMSE: {:.6}", rmse);
+
+        // Record the benchmark results
+        writeln!(
+            csv,
+            "{}x{},{},{},{:.6},{:.6},{:.6},\
+             {:.6},{:.6},{},{}",
+            width, height, 1, light_samples, times[0], times[1], times[2], average, rmse, 0, 1,
+        )
+        .expect("Failed to write benchmark results");
+    }
+
+    // ------------------------------------------------
+    // Generate comparison strip
+    // ------------------------------------------------
+
+    create_noise_comparison();
+
+    println!();
+    println!("Saved benchmarks/noise_benchmark.csv");
 }
 
 // ----------------------------------------------------
@@ -274,10 +484,12 @@ fn main() {
         .with_depth_of_field(aperture_radius, far_focus);
 
     // ------------------------------------------------
-    // Create the output directory
+    // Create output directories
     // ------------------------------------------------
 
     fs::create_dir_all("renders").expect("Failed to create renders directory");
+
+    fs::create_dir_all("benchmarks").expect("Failed to create benchmarks directory");
 
     println!("CS116A Final Project");
     println!("Option D: Distributed Ray Tracing");
@@ -290,8 +502,12 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| String::from("all"));
 
-    if mode != "all" && mode != "reflection" {
-        eprintln!("Usage: cargo run --release -- [all|reflection]");
+    if !matches!(mode.as_str(), "all" | "reflection" | "noise" | "hero") {
+        eprintln!(
+            "Usage: cargo run --release -- \
+             [all|reflection|noise|hero]"
+        );
+
         return;
     }
 
@@ -362,46 +578,74 @@ fn main() {
     }
 
     // ------------------------------------------------
-    // Image 7: No reflection
+    // Reflection comparison images
     // ------------------------------------------------
 
-    // 64 camera samples and 16 light samples
-    // Pinhole camera for controlled comparison
-    render_image(
-        &camera,
-        &area_scene,
-        width,
-        height,
-        8,
-        "renders/07_no_reflection.png",
-    );
+    if mode == "all" || mode == "reflection" {
+        // Image 7: No reflection
+        render_image(
+            &camera,
+            &area_scene,
+            width,
+            height,
+            8,
+            "renders/07_no_reflection.png",
+        );
+
+        // Image 8: Mirror reflection
+        render_image(
+            &camera,
+            &mirror_scene,
+            width,
+            height,
+            8,
+            "renders/08_mirror_reflection.png",
+        );
+
+        // Image 9: Glossy reflection
+        render_image(
+            &camera,
+            &glossy_scene,
+            width,
+            height,
+            8,
+            "renders/09_glossy_reflection.png",
+        );
+    }
 
     // ------------------------------------------------
-    // Image 8: Mirror reflection
+    // Noise-versus-samples experiment
     // ------------------------------------------------
 
-    render_image(
-        &camera,
-        &mirror_scene,
-        width,
-        height,
-        8,
-        "renders/08_mirror_reflection.png",
-    );
+    if mode == "all" || mode == "noise" {
+        render_noise_experiment(&camera, width, height);
+    }
 
     // ------------------------------------------------
-    // Image 9: Glossy reflection
+    // Preliminary hero image
     // ------------------------------------------------
 
-    render_image(
-        &camera,
-        &glossy_scene,
-        width,
-        height,
-        8,
-        "renders/09_glossy_reflection.png",
-    );
+    if mode == "all" || mode == "hero" {
+        let hero_width = 1920;
+        let hero_height = 1080;
+
+        // Focus near the center of the green sphere
+        let hero_focus = camera.focus_distance_to(Vec3::new(0.0, radius, 0.0));
+
+        let hero_camera = camera.clone().with_depth_of_field(0.65, hero_focus);
+
+        // 16 x 16 = 256 camera samples
+        // 16 area-light samples per shading point
+        render_image(
+            &hero_camera,
+            &glossy_scene,
+            hero_width,
+            hero_height,
+            16,
+            "renders/15_hero.png",
+        );
+    }
 
     println!();
-    println!("Finished rendering comparison images.");
+    println!("Finished rendering.");
 }
