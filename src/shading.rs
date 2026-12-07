@@ -3,12 +3,15 @@ use glam::Vec3;
 use rand::Rng;
 
 use crate::ray::Ray;
-use crate::sampling::jittered_sample;
+use crate::sampling::{jittered_sample, sample_glossy_direction};
 use crate::scene::Scene;
 use crate::shape::Hit;
 
 // Small offset to prevent self-intersections
 const EPSILON: f32 = 0.001;
+
+// Maximum number of reflection bounces
+const MAX_REFLECTION_DEPTH: u32 = 2;
 
 // ----------------------------------------------------
 // Calculate lighting from one sampled light position
@@ -104,10 +107,10 @@ fn shade_light_sample(
 }
 
 // ----------------------------------------------------
-// Calculate the final surface color
+// Calculate local surface illumination
 // ----------------------------------------------------
 
-pub fn shade_pixel<R: Rng + ?Sized>(hit: &Hit, ray: &Ray, scene: &Scene, rng: &mut R) -> Vec3 {
+fn shade_local<R: Rng + ?Sized>(hit: &Hit, ray: &Ray, scene: &Scene, rng: &mut R) -> Vec3 {
     // ------------------------------------------------
     // Texture lookup
     // ------------------------------------------------
@@ -115,20 +118,15 @@ pub fn shade_pixel<R: Rng + ?Sized>(hit: &Hit, ray: &Ray, scene: &Scene, rng: &m
     let diffuse_color = hit.material.diffuse_at(hit.uv);
 
     // ------------------------------------------------
-    // Emissive lighting
+    // Ambient and emissive lighting
     // ------------------------------------------------
 
-    let emission = hit.material.emission;
+    let mut color = hit.material.emission + diffuse_color * scene.ambient;
 
+    // Purely emissive or non-light-reactive material
     if diffuse_color == Vec3::ZERO && hit.material.specular == Vec3::ZERO {
-        return emission.clamp(Vec3::ZERO, Vec3::ONE);
+        return color;
     }
-
-    // ------------------------------------------------
-    // Ambient lighting
-    // ------------------------------------------------
-
-    let mut color = emission + diffuse_color * scene.ambient;
 
     let normal = hit.normal.normalize_or_zero();
 
@@ -188,9 +186,81 @@ pub fn shade_pixel<R: Rng + ?Sized>(hit: &Hit, ray: &Ray, scene: &Scene, rng: &m
         color += accumulated_light / light.sample_count() as f32;
     }
 
+    color
+}
+
+// ----------------------------------------------------
+// Recursive shading with glossy reflection
+// ----------------------------------------------------
+
+fn shade_recursive<R: Rng + ?Sized>(
+    hit: &Hit,
+    ray: &Ray,
+    scene: &Scene,
+    rng: &mut R,
+    depth: u32,
+) -> Vec3 {
+    // Calculate ordinary local illumination
+    let local_color = shade_local(hit, ray, scene, rng);
+
+    let reflectivity = hit.material.reflectivity;
+
+    // Stop recursion if the material is not
+    // reflective or the depth limit is reached.
+    if reflectivity <= 0.0 || depth == 0 {
+        return local_color;
+    }
+
     // ------------------------------------------------
-    // Final RGB color
+    // Ideal mirror reflection
     // ------------------------------------------------
+
+    let normal = hit.normal.normalize_or_zero();
+
+    let incoming = ray.direction().normalize_or_zero();
+
+    // Reflection equation:
+    // r = d - 2(d dot n)n
+    let reflection = (incoming - 2.0 * incoming.dot(normal) * normal).normalize();
+
+    // ------------------------------------------------
+    // Glossy reflection sampling
+    // ------------------------------------------------
+
+    let reflected_direction =
+        sample_glossy_direction(reflection, normal, hit.material.roughness, rng);
+
+    // Offset the reflected ray origin to prevent
+    // intersecting the same surface immediately.
+    let reflected_origin = hit.point + normal * EPSILON;
+
+    let reflected_ray = Ray::new(reflected_origin, reflected_direction);
+
+    // ------------------------------------------------
+    // Trace the reflected ray
+    // ------------------------------------------------
+
+    let reflected_color = if let Some(reflected_hit) = scene.hit(&reflected_ray) {
+        // Recursively shade the reflected object
+        shade_recursive(&reflected_hit, &reflected_ray, scene, rng, depth - 1)
+    } else {
+        // Reflection ray sees the background
+        scene.background
+    };
+
+    // ------------------------------------------------
+    // Combine local and reflected colors
+    // ------------------------------------------------
+
+    local_color * (1.0 - reflectivity) + reflected_color * reflectivity
+}
+
+// ----------------------------------------------------
+// Public shading interface
+// ----------------------------------------------------
+
+pub fn shade_pixel<R: Rng + ?Sized>(hit: &Hit, ray: &Ray, scene: &Scene, rng: &mut R) -> Vec3 {
+    let color = shade_recursive(hit, ray, scene, rng, MAX_REFLECTION_DEPTH);
 
     color.clamp(Vec3::ZERO, Vec3::ONE)
 }
@@ -426,5 +496,90 @@ mod tests {
         let color = shade_pixel(&hit, &ray, &scene, &mut rng);
 
         assert!((color - Vec3::splat(0.5)).length() < 1e-5);
+    }
+
+    // Test that a perfect mirror reflects
+    // the background color.
+    #[test]
+    fn test_mirror_background() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let background = Vec3::new(0.2, 0.4, 0.6);
+
+        let scene = Scene::new(background, Vec3::ZERO);
+
+        let mut hit = test_hit(Vec3::ZERO, Vec3::ZERO, 1.0);
+
+        hit.material = hit.material.with_reflection(1.0, 0.0);
+
+        let ray = Ray::new(Vec3::Y, Vec3::NEG_Y);
+
+        let color = shade_pixel(&hit, &ray, &scene, &mut rng);
+
+        assert!((color - background).length() < 1e-5);
+    }
+
+    // Test that local and reflected colors
+    // are blended using reflectivity.
+    #[test]
+    fn test_reflection_blending() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let scene = Scene::new(Vec3::new(0.0, 0.0, 1.0), Vec3::ONE);
+
+        let mut hit = test_hit(Vec3::new(1.0, 0.0, 0.0), Vec3::ZERO, 1.0);
+
+        hit.material = hit.material.with_reflection(0.5, 0.0);
+
+        let ray = Ray::new(Vec3::Y, Vec3::NEG_Y);
+
+        let color = shade_pixel(&hit, &ray, &scene, &mut rng);
+
+        let expected = Vec3::new(0.5, 0.0, 0.5);
+
+        assert!((color - expected).length() < 1e-5);
+    }
+
+    // Test that reflection recursion stops
+    // when the depth limit is reached.
+    #[test]
+    fn test_reflection_depth_limit() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let scene = Scene::new(Vec3::ONE, Vec3::ZERO);
+
+        let mut hit = test_hit(Vec3::ZERO, Vec3::ZERO, 1.0);
+
+        hit.material = hit.material.with_reflection(1.0, 0.0);
+
+        let ray = Ray::new(Vec3::Y, Vec3::NEG_Y);
+
+        let color = shade_recursive(&hit, &ray, &scene, &mut rng, 0);
+
+        assert_eq!(color, Vec3::ZERO);
+    }
+
+    // Test reflection of another object
+    #[test]
+    fn test_reflected_object() {
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let mut scene = Scene::new(Vec3::ZERO, Vec3::ONE);
+
+        // Red sphere above the reflective surface
+        scene.add_shape(Sphere::new(
+            Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+            Material::new(Vec3::X, Vec3::ZERO, 1.0),
+        ));
+
+        let mut hit = test_hit(Vec3::ZERO, Vec3::ZERO, 1.0);
+
+        hit.material = hit.material.with_reflection(1.0, 0.0);
+
+        let ray = Ray::new(Vec3::Y, Vec3::NEG_Y);
+
+        let color = shade_pixel(&hit, &ray, &scene, &mut rng);
+
+        assert!((color - Vec3::X).length() < 1e-5);
     }
 }

@@ -57,6 +57,58 @@ pub fn sample_unit_disk<R: Rng + ?Sized>(rng: &mut R) -> Vec2 {
 }
 
 // ----------------------------------------------------
+// Glossy reflection sampling
+// ----------------------------------------------------
+
+// Generate a random direction around the ideal
+// mirror reflection direction.
+pub fn sample_glossy_direction<R: Rng + ?Sized>(
+    reflection: glam::Vec3,
+    normal: glam::Vec3,
+    roughness: f32,
+    rng: &mut R,
+) -> glam::Vec3 {
+    use glam::Vec3;
+
+    let reflection = reflection.normalize();
+
+    // Zero roughness gives a perfect mirror
+    if roughness <= 0.0 {
+        return reflection;
+    }
+
+    // Choose an axis that is not parallel
+    // to the reflection direction.
+    let helper = if reflection.y.abs() < 0.99 {
+        Vec3::Y
+    } else {
+        Vec3::X
+    };
+
+    // Construct an orthonormal coordinate system
+    // around the ideal reflection direction.
+    let tangent = helper.cross(reflection).normalize();
+
+    let bitangent = reflection.cross(tangent).normalize();
+
+    // Sample a random point inside a unit disk
+    let sample = sample_unit_disk(rng);
+
+    // Perturb the ideal reflection direction
+    let direction =
+        (reflection + roughness * sample.x * tangent + roughness * sample.y * bitangent)
+            .normalize();
+
+    // Prevent reflected rays from entering
+    // the surface.
+    if direction.dot(normal) <= 0.0 {
+        reflection
+    } else {
+        direction
+    }
+}
+
+// ----------------------------------------------------
 // Unit tests
 // ----------------------------------------------------
 
@@ -201,5 +253,48 @@ mod tests {
         let average = sum / count as f32;
 
         assert!((average - 0.5).abs() < 0.02);
+    }
+
+    // Test perfect mirror sampling
+    #[test]
+    fn test_mirror_direction() {
+        use glam::Vec3;
+
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let direction = sample_glossy_direction(Vec3::Y, Vec3::Y, 0.0, &mut rng);
+
+        assert_eq!(direction, Vec3::Y);
+    }
+
+    // Test that glossy directions are normalized
+    // and remain above the surface.
+    #[test]
+    fn test_glossy_direction() {
+        use glam::Vec3;
+
+        let mut rng = StdRng::seed_from_u64(42);
+
+        for _ in 0..1000 {
+            let direction = sample_glossy_direction(Vec3::Y, Vec3::Y, 0.5, &mut rng);
+
+            assert!((direction.length() - 1.0).abs() < 1e-5);
+
+            assert!(direction.dot(Vec3::Y) > 0.0);
+        }
+    }
+
+    // Test that roughness changes the direction
+    #[test]
+    fn test_glossy_variation() {
+        use glam::Vec3;
+
+        let mut rng = StdRng::seed_from_u64(42);
+
+        let first = sample_glossy_direction(Vec3::Y, Vec3::Y, 0.5, &mut rng);
+
+        let second = sample_glossy_direction(Vec3::Y, Vec3::Y, 0.5, &mut rng);
+
+        assert_ne!(first, second);
     }
 }

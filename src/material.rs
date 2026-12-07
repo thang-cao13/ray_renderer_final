@@ -16,6 +16,12 @@ pub struct Material {
 
     // Light emitted directly by the material
     pub emission: Vec3,
+
+    // Reflection strength between 0 and 1
+    pub reflectivity: f32,
+
+    // Reflection roughness between 0 and 1
+    pub roughness: f32,
 }
 
 impl Material {
@@ -27,6 +33,10 @@ impl Material {
             shininess,
             texture: None,
             emission: Vec3::ZERO,
+
+            // Reflection disabled by default
+            reflectivity: 0.0,
+            roughness: 0.0,
         }
     }
 
@@ -42,6 +52,18 @@ impl Material {
         self
     }
 
+    // Configure reflection properties
+    pub fn with_reflection(mut self, reflectivity: f32, roughness: f32) -> Material {
+        assert!(reflectivity.is_finite());
+        assert!(roughness.is_finite());
+
+        self.reflectivity = reflectivity.clamp(0.0, 1.0);
+
+        self.roughness = roughness.clamp(0.0, 1.0);
+
+        self
+    }
+
     // Calculate diffuse color at texture coordinates
     pub fn diffuse_at(&self, uv: Vec2) -> Vec3 {
         match &self.texture {
@@ -51,7 +73,10 @@ impl Material {
     }
 }
 
+// ----------------------------------------------------
 // Unit tests
+// ----------------------------------------------------
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,6 +95,8 @@ mod tests {
         assert_eq!(material.shininess, shininess);
         assert!(material.texture.is_none());
         assert_eq!(material.emission, Vec3::ZERO);
+        assert_eq!(material.reflectivity, 0.0);
+        assert_eq!(material.roughness, 0.0);
     }
 
     // Test a matte material
@@ -94,7 +121,8 @@ mod tests {
     // Test cloning a material
     #[test]
     fn test_material_clone() {
-        let original = Material::new(Vec3::new(0.5, 0.4, 0.3), Vec3::splat(0.5), 64.0);
+        let original = Material::new(Vec3::new(0.5, 0.4, 0.3), Vec3::splat(0.5), 64.0)
+            .with_reflection(0.4, 0.2);
 
         let copied = original.clone();
 
@@ -102,6 +130,8 @@ mod tests {
         assert_eq!(copied.specular, original.specular);
         assert_eq!(copied.shininess, original.shininess);
         assert_eq!(copied.emission, original.emission);
+        assert_eq!(copied.reflectivity, original.reflectivity);
+        assert_eq!(copied.roughness, original.roughness);
     }
 
     // Test diffuse color without texture
@@ -123,5 +153,32 @@ mod tests {
 
         assert_eq!(material.emission, emission);
         assert_eq!(material.diffuse, Vec3::ZERO);
+    }
+
+    // Test reflection properties
+    #[test]
+    fn test_reflective_material() {
+        let material = Material::new(Vec3::ONE, Vec3::ONE, 64.0).with_reflection(0.5, 0.15);
+
+        assert_eq!(material.reflectivity, 0.5);
+        assert_eq!(material.roughness, 0.15);
+    }
+
+    // Test mirror material
+    #[test]
+    fn test_mirror_material() {
+        let material = Material::new(Vec3::ZERO, Vec3::ZERO, 1.0).with_reflection(1.0, 0.0);
+
+        assert_eq!(material.reflectivity, 1.0);
+        assert_eq!(material.roughness, 0.0);
+    }
+
+    // Test clamping reflection properties
+    #[test]
+    fn test_reflection_clamping() {
+        let material = Material::new(Vec3::ONE, Vec3::ZERO, 1.0).with_reflection(2.0, -0.5);
+
+        assert_eq!(material.reflectivity, 1.0);
+        assert_eq!(material.roughness, 0.0);
     }
 }
