@@ -1291,9 +1291,9 @@ Poster:
 
 [View Final Project Poster (PDF)](poster/FinalProjectPoster.pdf)
 
-Demonstration video:
+5-Minute Demonstration video:
 
-[Add final five-minute narrated video link]
+[Watch the 5-Minute Demonstration Video](https://youtu.be/IwsxB5qVJj4)
 
 ## 17. Conclusion
 
